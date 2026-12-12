@@ -2,6 +2,7 @@ import { and, eq, inArray, max, ne } from "drizzle-orm";
 import type { UserDb } from "./db.js";
 import { classifySyncError, describeError, type SyncFailureReason } from "./errors.js";
 import type { Logger } from "./logger.js";
+import { requestBudgetExceeded } from "./request-budget.js";
 import { credentials, syncLog } from "./schema-user.js";
 
 const credentialRejections: Partial<Record<SyncFailureReason, string>> = {
@@ -34,6 +35,39 @@ export function logSyncFailure(
     log.error(msg, { ...fields, error, cause: err });
   }
   return reason;
+}
+
+// A credential rejection the link's dashboard already shows went to Sentry when it first happened,
+// so a repeat is only logged. Call it before this run's own sync_log row is marked finished.
+export async function logLinkSyncFailure(
+  db: UserDb,
+  linkId: number,
+  log: Logger,
+  msg: string,
+  err: unknown,
+): Promise<void> {
+  const error = describeError(err);
+  const reason = classifySyncError(error);
+  const rejection = credentialRejections[reason];
+  if (rejection && (await alreadyRejected(db, linkId, reason))) {
+    log.info(`${msg}: ${rejection} again`, { error });
+    return;
+  }
+  logSyncFailure(log, msg, err);
+}
+
+async function alreadyRejected(
+  db: UserDb,
+  linkId: number,
+  reason: SyncFailureReason,
+): Promise<boolean> {
+  try {
+    const failures = await getSyncFailures(db);
+    return failures.get(linkId)?.reason === reason;
+  } catch (err) {
+    if (requestBudgetExceeded()) throw err;
+    return false;
+  }
 }
 
 export const syncFailureMessages: Record<SyncFailureReason, string> = {

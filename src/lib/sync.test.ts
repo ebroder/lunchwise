@@ -15,7 +15,7 @@ import {
 } from "./sync.js";
 import { env } from "./env.js";
 import { encrypt } from "./crypto.js";
-import { apiError } from "./errors.js";
+import { apiError, describeError } from "./errors.js";
 import {
   countedFetch,
   REQUEST_BUDGET,
@@ -156,6 +156,13 @@ function loggedErrors(): { msg: string; linkId: number }[] {
 // Needs console.warn spied on.
 function loggedWarnings(): string[] {
   return vi.mocked(console.warn).mock.calls.map(([line]) => {
+    return (JSON.parse(String(line)) as { msg: string }).msg;
+  });
+}
+
+// The logger's info lines, which stay out of Sentry. Needs console.log spied on.
+function loggedInfo(): string[] {
+  return vi.mocked(console.log).mock.calls.map(([line]) => {
     return (JSON.parse(String(line)) as { msg: string }).msg;
   });
 }
@@ -622,6 +629,18 @@ describe("syncLink execute", () => {
     });
   }
 
+  async function insertRejectedLink() {
+    const link = await insertLink();
+    await db.insert(syncLog).values({
+      linkId: link.id,
+      startedAt: "2026-10-23T12:00:00.000Z",
+      finishedAt: "2026-10-23T12:00:01.000Z",
+      status: "error",
+      errorMessage: describeError(lunchMoneyRejection()),
+    });
+    return link;
+  }
+
   async function trackedRow(linkId: number, expenseId: string) {
     const [row] = await db
       .select()
@@ -730,6 +749,57 @@ describe("syncLink execute", () => {
     expect(loggedWarnings()).toEqual([c.warning]);
   });
 
+  describe("when the link's last sync was rejected the same way", () => {
+    beforeEach(() => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      mockGetCategories.mockRejectedValue(lunchMoneyRejection());
+    });
+
+    it("logs the repeat without a warning and records it", async () => {
+      const link = await insertRejectedLink();
+
+      await expect(syncLink(db, link, defaultUser)).rejects.toThrow("API error (401)");
+
+      expect(loggedWarnings()).toEqual([]);
+      expect(loggedInfo()).toContain("Sync failed: Lunch Money rejected the user's API key again");
+      const logs = await db.select().from(syncLog).where(eq(syncLog.linkId, link.id));
+      expect(logs.map((row) => row.status)).toEqual(["error", "error"]);
+    });
+
+    it.each([
+      [
+        "the key was replaced since",
+        () =>
+          db.insert(credentials).values({
+            splitwiseAccessToken: "sw-token",
+            lunchMoneyApiKey: "lm-key",
+            lunchMoneyKeyUpdatedAt: "2026-10-23T13:00:00.000Z",
+          }),
+      ],
+      [
+        "it's Splitwise rejecting the token now",
+        () => {
+          mockGetCategories.mockResolvedValue([]);
+          mockGetExpenses.mockRejectedValue(splitwiseRejection());
+        },
+      ],
+      [
+        "the earlier failure can't be looked up",
+        () => {
+          vi.spyOn(db, "batch").mockRejectedValue(new Error("Turso is down"));
+        },
+      ],
+    ])("still warns when %s", async (_, setUp) => {
+      const link = await insertRejectedLink();
+      await setUp();
+
+      await expect(syncLink(db, link, defaultUser)).rejects.toThrow("API error (401)");
+
+      expect(loggedWarnings()).toHaveLength(1);
+    });
+  });
+
   it("leaves no trace of a failed dry run", async () => {
     const link = await insertLink();
     mockGetExpenses.mockRejectedValue(new Error("Splitwise API error (401)"));
@@ -804,6 +874,14 @@ describe("syncLink execute", () => {
       [
         "recording the changes",
         () => {
+          vi.spyOn(db.$client, "batch").mockImplementation(exhaustRequestBudget);
+          return insertLink();
+        },
+      ],
+      [
+        "looking up an earlier rejection",
+        () => {
+          mockGetCategories.mockRejectedValue(lunchMoneyRejection());
           vi.spyOn(db.$client, "batch").mockImplementation(exhaustRequestBudget);
           return insertLink();
         },
@@ -1570,20 +1648,38 @@ describe("syncUser", () => {
     });
   });
 
-  it("logs a rejected Lunch Money key as warnings, not errors", async () => {
+  it("logs a rejected Lunch Money key as a warning and skips balance sync", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
     const link = await addLink({ syncBalance: 1 });
     mockGetCategories.mockRejectedValue(lunchMoneyRejection());
-    mockGetUser.mockRejectedValue(lunchMoneyRejection());
 
     await syncUser(1, rates);
 
     expect(await syncLogStatuses()).toEqual({ [link.id]: ["error"] });
     expect(loggedErrors()).toEqual([]);
+    expect(loggedWarnings()).toEqual(["Sync failed: Lunch Money rejected the user's API key"]);
+    expect(mockGetUser).not.toHaveBeenCalled();
+    expect(mockUpdateAccountBalance).not.toHaveBeenCalled();
+  });
+
+  it("warns about each link's rejection on the first run only", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const first = await addLink();
+    const second = await addLink({ splitwiseGroupId: "20" });
+    mockGetCategories.mockRejectedValue(lunchMoneyRejection());
+
+    await syncUser(1, rates);
+    await syncUser(1, rates);
+
+    expect(await syncLogStatuses()).toEqual({
+      [first.id]: ["error", "error"],
+      [second.id]: ["error", "error"],
+    });
     expect(loggedWarnings()).toEqual([
       "Sync failed: Lunch Money rejected the user's API key",
-      "Balance sync failed: Lunch Money rejected the user's API key",
+      "Sync failed: Lunch Money rejected the user's API key",
     ]);
   });
 

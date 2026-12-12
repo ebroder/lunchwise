@@ -169,6 +169,16 @@ dead credential, so one of these isn't something we can act on, but a burst of
 them in that issue probably means a bug on our side. Every other sync failure
 is an error.
 
+A link's rejection goes to Sentry once. When the dashboard already shows that
+rejection for the link (see `getSyncFailures` below), `logLinkSyncFailure`
+logs it at info instead, at the cost of one Turso request on that path. Before
+that, one abandoned key sent a warning every 2 hours for seven weeks
+(LUNCHWISE-B), which would have buried a burst. A user sync that hits a
+rejection skips balance sync, since that needs the same credentials and would
+only be rejected again. A replacement key that's rejected is reported afresh,
+and since the key form checks a key with Lunch Money before saving it, that
+probably points at us.
+
 `classifySyncError` (`src/lib/errors.ts`) sorts a failure into a reason from
 its `describeError` text, which is also what `sync_log.error_message` stores,
 so `getSyncFailures` can explain past failures without a reason column. It

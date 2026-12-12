@@ -15,7 +15,7 @@ import { requestBudgetExceeded, requestsUsed, withRequestBudget } from "../lib/r
 import {
   getSyncFailures,
   isCredentialRejection,
-  logSyncFailure,
+  logLinkSyncFailure,
   syncFailureMessages,
 } from "../lib/sync-failure.js";
 
@@ -428,7 +428,7 @@ api.get("/links/:id/dry-run", async (c) => {
       );
       return c.json({ error: "This dry run was too large to finish in one go." }, 500);
     }
-    logSyncFailure(log, "Dry run failed", err);
+    await logLinkSyncFailure(db, linkId, log, "Dry run failed", err);
     return c.json({ error: "Dry run failed" }, 500);
   }
 });
@@ -483,7 +483,7 @@ api.post("/sync/:linkId", async (c) => {
       );
     }
     const reason = classifySyncError(describeError(err));
-    // syncLink has already sent a rejected credential to Sentry as a warning
+    // syncLink has already logged a rejected credential
     if (!isCredentialRejection(reason)) {
       log.error("Sync failed", { error: describeError(err), cause: err });
     }

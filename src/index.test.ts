@@ -10,7 +10,7 @@ import { markDbInitialized } from "./lib/auth.js";
 import { encrypt, resetKeyCache } from "./lib/crypto.js";
 import { getSharedDb, getUserDb, initUserDb, type SharedDb, type UserDb } from "./lib/db.js";
 import { initEnv } from "./lib/env.js";
-import { apiError } from "./lib/errors.js";
+import { apiError, describeError } from "./lib/errors.js";
 import { getExchangeRates } from "./lib/exchange-rates.js";
 import { getUser } from "./lib/lunch-money.js";
 import { countedFetch, REQUEST_BUDGET, REQUEST_WARNING } from "./lib/request-budget.js";
@@ -70,6 +70,11 @@ const { getUser: realGetUser } =
 const SENTRY_HOST = "sentry.example.com";
 
 const noExpenses = { expenses: [], nextOffset: null };
+
+const rejectLunchMoney: typeof fetch = async (input) =>
+  input instanceof Request && input.url.startsWith("https://api.lunchmoney.dev/")
+    ? Response.json({ message: "Unauthorized" }, { status: 401 })
+    : new Response("{}");
 
 const workerEnv = {
   SYNC_QUEUE: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
@@ -463,11 +468,12 @@ describe("Sentry reports", () => {
     expect(syncLogs.map((row) => row.status)).toEqual(["running"]);
   });
 
-  it("deliver credentials rejected during a queued sync as Sentry warnings, not errors", async () => {
+  it("deliver a credential rejected during a queued sync as one Sentry warning, not errors", async () => {
     await seedUserWithLink({ syncBalance: 1 });
     vi.mocked(getExpenses).mockRejectedValue(
       apiError("Splitwise", 401, { error: "Invalid API request: you are not logged in" }),
     );
+    // balance sync would be rejected too, if it ran
     vi.mocked(getUser).mockRejectedValue(apiError("Lunch Money", 401, { message: "Unauthorized" }));
 
     const { message, delivered } = await queueInvocation(realSyncUser, SYNC_QUEUE, {
@@ -479,7 +485,6 @@ describe("Sentry reports", () => {
     expect(sentryErrors(delivered)).toEqual([]);
     expect(sentryWarningFingerprints(delivered)).toEqual([
       ["sync-credential-rejected", "splitwise-access"],
-      ["sync-credential-rejected", "lunch-money-key"],
     ]);
   });
 
@@ -596,6 +601,31 @@ describe("Sync now and dry run", () => {
     expect(sentryWarningFingerprints(delivered)).toEqual([
       ["sync-credential-rejected", "splitwise-access"],
     ]);
+  });
+
+  it("dry run sends nothing to Sentry for a rejection the link's last sync already hit", async () => {
+    await seedUserWithLink({ id: 8 }, [
+      {
+        linkId: 8,
+        startedAt: "2026-10-23T12:00:00.000Z",
+        finishedAt: "2026-10-23T12:00:01.000Z",
+        status: "error",
+        errorMessage: describeError(apiError("Lunch Money", 401, { message: "Unauthorized" })),
+      },
+    ]);
+
+    // Sentry drops an event identical to the one before it, so no other dry run test can use this
+    // rejection, or this would pass even if the warning were sent
+    const { status, delivered } = await apiInvocation(
+      "GET",
+      "/api/links/8/dry-run",
+      undefined,
+      rejectLunchMoney,
+    );
+
+    expect(status).toBe(500);
+    expect(sentryErrors(delivered)).toEqual([]);
+    expect(sentryWarningFingerprints(delivered)).toEqual([]);
   });
 
   it("dry run returns its plan", async () => {

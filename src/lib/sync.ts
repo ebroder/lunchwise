@@ -25,8 +25,8 @@ import type { User } from "./auth.js";
 import { decrypt } from "./crypto.js";
 import { stemmer } from "stemmer";
 import { createLogger } from "./logger.js";
-import { describeError, INTERRUPTED_MESSAGE } from "./errors.js";
-import { logSyncFailure } from "./sync-failure.js";
+import { classifySyncError, describeError, INTERRUPTED_MESSAGE } from "./errors.js";
+import { isCredentialRejection, logLinkSyncFailure, logSyncFailure } from "./sync-failure.js";
 import { requestBudgetExceeded } from "./request-budget.js";
 
 type Link = typeof links.$inferSelect;
@@ -760,7 +760,7 @@ export async function syncLink(
   } catch (err) {
     // a sync_log write would be refused, and the consumer's budget report needs the Sentry headroom
     if (requestBudgetExceeded()) throw err;
-    logSyncFailure(log, "Sync failed", err);
+    await logLinkSyncFailure(db, link.id, log, "Sync failed", err);
     if (logEntryId !== undefined) {
       try {
         await db
@@ -901,6 +901,7 @@ export async function syncUser(userId: number, exchangeRates: ExchangeRates | nu
 
   let successes = 0;
   let failures = 0;
+  let credentialRejected = false;
   for (const [i, link] of enabledLinks.entries()) {
     if (i > 0) {
       await new Promise<void>((r) => {
@@ -913,11 +914,13 @@ export async function syncUser(userId: number, exchangeRates: ExchangeRates | nu
     } catch (err) {
       if (requestBudgetExceeded()) throw err;
       failures++;
+      credentialRejected ||= isCredentialRejection(classifySyncError(describeError(err)));
       // syncLink has logged it and recorded it in sync_log
     }
   }
 
-  if (exchangeRates) {
+  // balance sync needs the same credentials, so it would only be rejected again
+  if (exchangeRates && !credentialRejected) {
     try {
       await syncBalances(enabledLinks, user, exchangeRates, log);
     } catch (err) {
@@ -926,5 +929,10 @@ export async function syncUser(userId: number, exchangeRates: ExchangeRates | nu
     }
   }
 
-  log.info("User sync complete", { links: enabledLinks.length, successes, failures });
+  log.info("User sync complete", {
+    links: enabledLinks.length,
+    successes,
+    failures,
+    credentialRejected,
+  });
 }
