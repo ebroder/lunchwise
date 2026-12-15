@@ -20,10 +20,10 @@
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
-    "@sentry/cloudflare": "^11.23.0",
+    "@sentry/cloudflare": "^11.27.0",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.23",
-    "jose": "^6.2.19",
+    "hono": "^5.0.1",
+    "jose": "^6.3.1",
     "openapi-fetch": "^0.17.0",
     "preact": "^11.3.0",
     "stemmer": "^2.0.1",
@@ -31,18 +31,18 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
-    "@cloudflare/workers-types": "^5.20261203.1",
+    "@cloudflare/workers-types": "^5.20261210.1",
     "@preact/preset-vite": "^2.10.6",
     "@tailwindcss/cli": "^4.3.5",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^5.1.2",
     "openapi-typescript": "^7.13.0",
-    "oxlint": "^1.96.0",
+    "oxlint": "^1.97.0",
     "tailwindcss": "^4.2.1",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1",
+    "vite": "^8.4.2",
     "vitest": "^5.0.0",
-    "wrangler": "^4.171.0"
+    "wrangler": "^4.173.1"
   },
   "overrides": {
     "openapi-typescript": {
